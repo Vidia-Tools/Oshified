@@ -42,11 +42,14 @@ loads model weights from Backblaze B2 into the worker's local cache.
    VITE_OSHIFIED_API_ORIGIN=http://127.0.0.1:8189 npm run dev -- --host 127.0.0.1 --port 3000 --strictPort
    ```
 
-To offer optional examples in the avatar-to-real mode, set
-`VITE_OSHIFIED_PRESETS_JSON` to an array of objects with `id` and `name`,
-plus any of `imageUrl`, `previewAudio`, and `audioUrl`. Use media you can
-share. Give assets same-origin static paths or HTTPS URLs that allow the
-app's origin to fetch them. An `audioUrl` can also be a YouTube link.
+The Quickstart entry uses the original Oshified catalog by default and submits
+through the avatar-to-real workflow. Visitors can also upload their own media.
+For a custom deployment, set `VITE_OSHIFIED_PRESETS_JSON` to an array of
+objects with `id` and `name`, plus any of `imageUrl`, `thumbnailUrl`,
+`previewAudio`, and `audioUrl`. Use `[]` to disable the library. Serve image
+and audio assets from the app origin or from HTTPS URLs that allow the
+deployment's origin. The original preset host may require an override for a
+local or forked build. An `audioUrl` can also be a YouTube link.
 
 Local generation runs on the workstation with its local model files and media.
 Local jobs are available for the lifetime of the app-server process. The

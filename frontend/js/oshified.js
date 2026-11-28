@@ -1,4 +1,5 @@
 import { hideModelPreparation, showModelPreparation } from './ui/progress.js';
+import { VTUBER_PRESETS } from './oshified-presets.js';
 
 const api = (import.meta.env.VITE_OSHIFIED_API_ORIGIN || '').replace(/\/$/, '');
 const isLoopback = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(api);
@@ -21,7 +22,10 @@ const modes = {
         note: 'Upload a photo to see yourself as a VTuber character.',
     },
 };
-const mode = new URLSearchParams(location.search).get('mode');
+const routeMode = new URLSearchParams(location.search).get('mode');
+const isQuickstart = routeMode === 'quickstart' ||
+    (routeMode === 'vtuber-to-real' && location.hash === '#image-presets');
+const mode = isQuickstart ? 'vtuber-to-real' : routeMode;
 const form = document.querySelector('#generation');
 const notice = document.querySelector('#notice');
 const status = document.querySelector('#job-status');
@@ -37,7 +41,11 @@ const startOver = document.querySelector('#start-over');
 const share = document.querySelector('#share');
 const result = document.querySelector('#results');
 const steps = [...form.querySelectorAll('fieldset')];
-const stateKey = `oshified-job:${api}:${mode}`;
+const stepRail = document.querySelector('#step-position');
+const characterStage = document.querySelector('.character-stage');
+const stageCaption = document.querySelector('#stage-caption');
+const imagePreview = document.querySelector('#image-preview');
+const stateKey = `oshified-job:${api}:${isQuickstart ? "quickstart" : mode}`;
 const clipSeconds = 20;
 const mediaLimits = { image: 10 * 1024 ** 2, audio: 15 * 1024 ** 2 };
 const previewUrls = new Map();
@@ -45,6 +53,11 @@ let step = 0;
 let challenge;
 let job;
 let pollTimer;
+let auditionButton;
+let chosenFace;
+let suggestedVoice;
+const audition = new Audio();
+audition.preload = 'none';
 
 function configuredUrl(value, base) {
     if (typeof value !== 'string' || !value.trim()) return null;
@@ -63,7 +76,11 @@ function configuredUrl(value, base) {
 
 function loadConfiguredPresets() {
     try {
-        const records = JSON.parse(import.meta.env.VITE_OSHIFIED_PRESETS_JSON || '[]');
+        const configured = import.meta.env.VITE_OSHIFIED_PRESETS_JSON;
+        if (!configured) return VTUBER_PRESETS.map(record => ({
+            ...record, thumbnailUrl: `/assets/preset-thumbs/${record.id}.jpg`,
+        }));
+        const records = JSON.parse(configured);
         if (Array.isArray(records)) {
             return records.filter(record => typeof record?.id === 'string' &&
                 record.id.trim() && typeof record.name === 'string' && record.name.trim());
@@ -79,22 +96,38 @@ function isYoutube(url) {
         ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(url.hostname);
 }
 
-async function choosePreset(kind, url, button) {
+function renderPresetSelection(kind, current) {
+    document.querySelectorAll(`#${kind}-presets [data-preset]`).forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.preset === current));
+    });
+}
+
+function selectPreset(kind, record) {
+    renderPresetSelection(kind, record.id);
+    document.querySelector('#preset-status').textContent = `${record.name} ${kind === 'image' ? 'image' : 'voice'} selected.`;
+}
+
+async function choosePreset(kind, url, record, button) {
     const input = kind === 'image' ? image : audio;
     if (kind === 'audio' && isYoutube(url)) {
         link.value = url.href;
         link.dispatchEvent(new Event('input'));
+        suggestedVoice = undefined;
+        selectPreset(kind, record);
         message();
         return;
     }
     const previousFile = input.files[0];
     const previousLink = link.value;
     const currentStep = step;
-    const container = button.parentElement;
-    const buttons = [...container.querySelectorAll('button')];
+    const restoreFocus = document.activeElement === button;
+    const gallery = button.closest('.presets');
+    const buttons = [...gallery.querySelectorAll('[data-preset]')];
     buttons.forEach(item => { item.disabled = true; });
     next.disabled = true;
-    container.setAttribute('aria-busy', 'true');
+    gallery.setAttribute('aria-busy', 'true');
+    button.classList.add('preset-loading');
+    document.querySelector('#preset-status').textContent = `Loading ${record.name}.`;
     message();
     try {
         const response = await fetch(url, { credentials: 'omit' });
@@ -110,33 +143,83 @@ async function choosePreset(kind, url, button) {
         files.items.add(new File([blob], fileName, { type: blob.type }));
         input.files = files.files;
         input.dispatchEvent(new Event('change'));
+        if (kind === 'image') chosenFace = record;
+        selectPreset(kind, record);
     } catch {
         if (step === currentStep) message('Could not load this example. Choose another example or upload a file.');
     } finally {
-        container.removeAttribute('aria-busy');
+        gallery.removeAttribute('aria-busy');
+        button.classList.remove('preset-loading');
         buttons.forEach(item => { item.disabled = false; });
         next.disabled = false;
+        if (restoreFocus && step === currentStep && document.activeElement === document.body) button.focus();
+    }
+}
+
+function stopAudition() {
+    audition.pause();
+    if (auditionButton) auditionButton.setAttribute('aria-pressed', 'false');
+    auditionButton = undefined;
+    if (audioPreview.paused) characterStage.classList.remove('voice-playing');
+}
+
+async function playAudition(url, button) {
+    if (auditionButton === button) return stopAudition();
+    stopAudition();
+    audioPreview.pause();
+    auditionButton = button;
+    audition.src = url.href;
+    button.setAttribute('aria-pressed', 'true');
+    try {
+        await audition.play();
+    } catch (error) {
+        if (auditionButton === button) {
+            stopAudition();
+            if (error.name !== 'AbortError') message('This voice preview could not play. You can still select it.');
+        }
     }
 }
 
 function renderPresets(kind, records) {
-    const container = document.querySelector('#' + kind + '-presets');
+    const container = document.querySelector(`#${kind}-presets`);
+    const list = container.querySelector('.preset-list');
     for (const record of records) {
         const asset = kind === 'image' ? record.imageUrl : record.audioUrl || record.previewAudio;
         const url = configuredUrl(asset, location.origin);
         if (!url) continue;
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = record.name.trim();
-        button.addEventListener('click', () => choosePreset(kind, url, button));
-        container.append(button);
-    }
-    if (container.childElementCount) {
+        button.className = 'preset-option';
+        button.dataset.preset = record.id;
+        button.setAttribute('aria-pressed', 'false');
+        const name = record.name.trim();
+        if (kind === 'image') {
+            const thumb = document.createElement('img');
+            thumb.alt = '';
+            thumb.loading = 'lazy';
+            thumb.src = configuredUrl(record.thumbnailUrl, location.origin)?.href || url.href;
+            button.append(thumb);
+        }
         const label = document.createElement('span');
-        label.textContent = kind === 'image' ? 'Or choose an image example' : 'Or choose an audio example';
-        container.prepend(label);
-        container.hidden = false;
+        label.textContent = name;
+        button.append(label);
+        button.addEventListener('click', () => choosePreset(kind, url, record, button));
+        const item = document.createElement('div');
+        item.className = 'preset-item';
+        item.append(button);
+        const previewUrl = kind === 'audio' && configuredUrl(record.previewAudio, location.origin);
+        if (previewUrl && !isYoutube(previewUrl)) {
+            const listen = document.createElement('button');
+            listen.type = 'button';
+            listen.className = 'preset-listen';
+            listen.setAttribute('aria-label', `Play preview of ${name}`);
+            listen.setAttribute('aria-pressed', 'false');
+            listen.addEventListener('click', () => playAudition(previewUrl, listen));
+            item.prepend(listen);
+        }
+        list.append(item);
     }
+    container.hidden = !list.childElementCount;
 }
 
 function message(value = '') {
@@ -150,18 +233,27 @@ function writeStatus(value) {
 }
 
 function showStep(index, focus = false) {
+    const direction = index < step ? 'back' : 'forward';
     step = index;
+    form.dataset.step = String(step);
+    form.dataset.direction = direction;
     steps.forEach((fieldset, position) => { fieldset.hidden = position !== step; });
-    document.querySelector('#step-position').textContent = `Step ${step + 1} of ${steps.length}`;
+    [...stepRail.children].forEach((element, position) => {
+        element.toggleAttribute('data-done', position < step);
+        if (position === step) element.setAttribute('aria-current', 'step');
+        else element.removeAttribute('aria-current');
+    });
+    if (step !== 1) {
+        audioPreview.pause();
+        stopAudition();
+    }
     previous.hidden = step === 0;
     next.hidden = step === steps.length - 1;
     submit.hidden = !next.hidden;
     if (!submit.hidden) loadChallenge();
-    if (focus) {
-        const title = steps[step].querySelector('legend');
-        title.tabIndex = -1;
-        title.focus();
-    }
+    const title = steps[step].querySelector('legend');
+    title.tabIndex = -1;
+    if (focus) title.focus();
 }
 
 function preview(input, element, selection) {
@@ -170,6 +262,7 @@ function preview(input, element, selection) {
     const file = input.files[0];
     element.hidden = !file;
     selection.hidden = !file;
+    selection.querySelector('[id$="-name"]').textContent = file?.name || '';
     if (file) {
         const url = URL.createObjectURL(file);
         previewUrls.set(element, url);
@@ -178,6 +271,12 @@ function preview(input, element, selection) {
         element.removeAttribute('src');
         previewUrls.delete(element);
     }
+}
+
+function updateImage() {
+    preview(image, imagePreview, document.querySelector('#image-selection'));
+    stageCaption.textContent = image.files.length ? modes[mode].before : 'Example artwork';
+    characterStage.classList.toggle('has-face', Boolean(image.files.length));
 }
 
 function updateAudio() {
@@ -203,6 +302,18 @@ function advance() {
     }
     message();
     showStep(step + 1, true);
+    if (isQuickstart && step === 1 && !audio.files.length && (!link.value || link.value === suggestedVoice)) {
+        const voiceUrl = configuredUrl(chosenFace?.audioUrl, location.origin);
+        if (voiceUrl && isYoutube(voiceUrl)) {
+            link.value = voiceUrl.href;
+            suggestedVoice = voiceUrl.href;
+            selectPreset('audio', chosenFace);
+        } else if (suggestedVoice) {
+            link.value = '';
+            suggestedVoice = undefined;
+            renderPresetSelection('audio');
+        }
+    }
 }
 
 function loadChallenge() {
@@ -236,7 +347,16 @@ function setArtifact(kind, url) {
     const panel = document.querySelector(`#${kind}-result`);
     const media = document.querySelector(`#${kind}`);
     const download = new URL(url, api || location.origin);
-    if (media.src !== download.href) media.src = download.href;
+    if (media.src !== download.href) {
+        if (kind === 'still') {
+            panel.classList.remove('portrait-ready');
+            const expected = download.href;
+            media.onload = () => {
+                if (media.src === expected) panel.classList.add('portrait-ready');
+            };
+        }
+        media.src = download.href;
+    }
     download.searchParams.set('download', '1');
     document.querySelector(`#download-${kind}`).href = download.href;
     panel.hidden = false;
@@ -252,6 +372,10 @@ function setArtifact(kind, url) {
 }
 
 function renderJob(data) {
+    if (!form.hidden) {
+        audioPreview.pause();
+        stopAudition();
+    }
     form.hidden = true;
     status.hidden = false;
     const phase = data.progress?.phase;
@@ -307,6 +431,7 @@ async function submitJob(event) {
     if (!isLoopback && !token) return message('Complete the verification challenge.');
     message();
     submit.disabled = true;
+    submit.textContent = 'Starting…';
     try {
         const body = new FormData(form);
         body.set('mode', mode);
@@ -327,6 +452,7 @@ async function submitJob(event) {
         if (challenge !== undefined) window.turnstile.reset(challenge);
     } finally {
         submit.disabled = false;
+        submit.textContent = 'Generate →';
     }
 }
 
@@ -336,7 +462,10 @@ function showModeNote(config) {
     const note = document.querySelector('#mode-note');
     document.querySelector('#mode-note-title').textContent = config.noteTitle;
     document.querySelector('#mode-note-description').textContent = config.note;
-    note.addEventListener('close', () => sessionStorage.setItem(noteKey, 'seen'), { once: true });
+    note.addEventListener('close', () => {
+        try { sessionStorage.setItem(noteKey, 'seen'); } catch { /* Storage is optional. */ }
+        steps[step].querySelector('legend').focus();
+    }, { once: true });
     note.showModal();
 }
 
@@ -401,43 +530,59 @@ if (sourceUrl) {
     source.parentElement.hidden = false;
 }
 
+const presets = isQuickstart || !Object.hasOwn(modes, mode) ? loadConfiguredPresets() : [];
+const hasExamples = presets.some(record => configuredUrl(record.imageUrl, location.origin));
+document.querySelector('#quickstart-card').hidden = !hasExamples;
+
 if (Object.hasOwn(modes, mode)) {
     document.body.classList.remove('is-landing');
     share.hidden = isLoopback;
     const config = modes[mode];
     const badge = document.querySelector('#mode-badge');
-    badge.textContent = config.badge;
+    badge.textContent = isQuickstart && hasExamples ? 'Quickstart' : config.badge;
     badge.hidden = false;
     document.querySelector('#back-home').hidden = false;
-    document.querySelector('#image-description').textContent = config.imageHint;
+    document.querySelector('#image-description').textContent = isQuickstart && hasExamples
+        ? 'Pick an example or upload a VTuber image to make an imagined portrait.'
+        : config.imageHint;
     document.querySelector('#before-label').textContent = config.before;
     document.querySelector('#still-label').textContent = config.after;
     document.querySelector('#modes').hidden = true;
     form.hidden = false;
+    stepRail.hidden = false;
+    document.body.dataset.mode = mode;
+    if (isQuickstart && hasExamples) document.body.dataset.entry = 'quickstart';
     form.noValidate = true;
-    const imagePreview = document.querySelector('#image-preview');
-    const imageSelection = document.querySelector('#image-selection');
-    image.addEventListener('change', () => preview(image, imagePreview, imageSelection));
-    audio.addEventListener('change', updateAudio);
+    image.addEventListener('change', () => {
+        chosenFace = undefined;
+        renderPresetSelection('image');
+        updateImage();
+    });
+    audio.addEventListener('change', () => {
+        suggestedVoice = undefined;
+        renderPresetSelection('audio');
+        updateAudio();
+    });
     link.addEventListener('input', () => {
+        suggestedVoice = undefined;
+        renderPresetSelection('audio');
         if (link.value && audio.files.length) {
             audio.value = '';
             updateAudio();
         }
     });
-    if (mode === 'vtuber-to-real') {
-        const presets = loadConfiguredPresets();
+    if (isQuickstart && hasExamples) {
         renderPresets('image', presets);
         renderPresets('audio', presets);
     }
     document.querySelector('#clear-image').addEventListener('click', () => {
         image.value = '';
-        preview(image, imagePreview, imageSelection);
+        image.dispatchEvent(new Event('change'));
         image.focus();
     });
     document.querySelector('#clear-audio').addEventListener('click', () => {
         audio.value = '';
-        updateAudio();
+        audio.dispatchEvent(new Event('change'));
         audio.focus();
     });
     audioPreview.addEventListener('timeupdate', () => {
@@ -446,7 +591,18 @@ if (Object.hasOwn(modes, mode)) {
     });
     audioPreview.addEventListener('play', () => {
         if (audioPreview.currentTime >= clipSeconds) audioPreview.currentTime = 0;
+        stopAudition();
     });
+    audioPreview.addEventListener('playing', () => characterStage.classList.add('voice-playing'));
+    audition.addEventListener('playing', () => characterStage.classList.add('voice-playing'));
+    audition.addEventListener('ended', stopAudition);
+    audition.addEventListener('timeupdate', () => {
+        if (audition.currentTime >= clipSeconds) stopAudition();
+    });
+    audition.addEventListener('waiting', () => characterStage.classList.remove('voice-playing'));
+    for (const event of ['pause', 'ended', 'emptied', 'error', 'waiting']) {
+        audioPreview.addEventListener(event, () => characterStage.classList.remove('voice-playing'));
+    }
     audioPreview.addEventListener('seeking', () => {
         if (audioPreview.currentTime > clipSeconds) audioPreview.currentTime = clipSeconds;
     });
@@ -470,7 +626,7 @@ if (Object.hasOwn(modes, mode)) {
             job = saved;
             renderJob({ status: 'queued', progress: { phase: 'starting' } });
             poll();
-        } else {
+        } else if (!isQuickstart || !hasExamples) {
             showModeNote(config);
         }
     } catch {

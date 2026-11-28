@@ -12,50 +12,87 @@
 <main class="oshified-shell">
     <header class="app-heading">
         <a href="/" id="back-home" class="back-home" hidden>← Home</a>
-        <h1 class="wordmark"><a href="/">OSHIFIED</a></h1>
+        <h1 class="wordmark"><a href="/" aria-label="Oshified home"><span>OSHI</span>FIED</a></h1>
         <span class="mode-badge" id="mode-badge" hidden></span>
     </header>
-    <nav id="modes" class="mode-picker" aria-label="Transformations">
+    <nav id="modes" class="mode-picker" aria-label="Ways to start">
         <a class="mode-card" href="?mode=vtuber-to-real">
-            <span class="mode-card-content"><strong>Meet your oshi IRL</strong><span>Bridge the gap between 2D and 3D</span></span>
+            <div class="mode-image"><img src="/assets/human.jpg" alt="" fetchpriority="high"></div>
+            <span class="mode-card-content"><strong>Meet your oshi IRL</strong><span>Upload a VTuber image and imagine an IRL portrait.</span><span class="mode-arrow" aria-hidden="true">↗</span></span>
         </a>
         <a class="mode-card" href="?mode=real-to-vtuber">
-            <span class="mode-card-content"><strong>Join your oshi</strong><span>Live in the same world as your favorites</span></span>
+            <div class="mode-image"><img src="/assets/avatar.jpg" alt="" fetchpriority="high"></div>
+            <span class="mode-card-content"><strong>Join your oshi</strong><span>Upload your photo and turn it into a VTuber character.</span><span class="mode-arrow" aria-hidden="true">↗</span></span>
+        </a>
+        <a id="quickstart-card" class="mode-card quickstart-card" href="?mode=quickstart" hidden>
+            <div class="mode-image quickstart-art" aria-hidden="true">
+                <img src="/assets/preset-thumbs/camila.jpg" alt="">
+                <img src="/assets/preset-thumbs/cotton.jpg" alt="">
+                <img src="/assets/preset-thumbs/miko.jpg" alt="">
+            </div>
+            <span class="mode-card-content"><strong>Quickstart</strong><span>Try a ready-made face and voice. You can bring your own, too.</span><span class="mode-arrow" aria-hidden="true">↗</span></span>
         </a>
     </nav>
 
+    <ol id="step-position" class="step-position" aria-label="Transformation steps" hidden>
+        <li aria-current="step"><span>01</span> Face</li>
+        <li><span>02</span> Voice</li>
+        <li><span>03</span> Reveal</li>
+    </ol>
     <form id="generation" hidden>
-        <p id="step-position" class="step-position" aria-live="polite"></p>
+      <div class="wizard-layout">
+        <figure class="character-stage" aria-labelledby="stage-caption">
+            <div class="character-frame">
+                <div class="sample-pair" aria-hidden="true">
+                    <img src="/assets/human.jpg" alt="">
+                    <img src="/assets/avatar.jpg" alt="">
+                </div>
+                <img id="image-preview" class="portrait" alt="Selected face preview" hidden>
+                <div id="voice-motion" class="voice-motion" aria-hidden="true">
+                    <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                </div>
+            </div>
+            <figcaption id="stage-caption">Example artwork</figcaption>
+        </figure>
+        <div class="wizard-panel">
         <fieldset data-step="0">
-            <legend>Upload image</legend>
+            <legend>Choose a face</legend>
             <p id="image-description" class="hint"></p>
             <label class="upload-field">
-                <span>Choose image</span>
+                <span>Upload your own image <small>JPG, PNG or WebP · up to 10 MB</small></span>
                 <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="image-description" required>
             </label>
-            <section class="presets" id="image-presets" aria-label="Image examples" hidden></section>
+            <section class="presets" id="image-presets" aria-labelledby="image-presets-title" tabindex="-1" hidden>
+                <h2 id="image-presets-title">Quickstart examples</h2>
+                <div class="preset-list portrait-library"></div>
+            </section>
             <div class="image-selection" id="image-selection" hidden>
-                <img id="image-preview" class="portrait" alt="Selected image preview" hidden>
+                <span id="image-name"></span>
                 <button id="clear-image" type="button" class="quiet-button">Remove image</button>
             </div>
         </fieldset>
         <fieldset data-step="1" hidden>
-            <legend>Upload audio</legend>
+            <legend>Choose a voice</legend>
             <label for="video-url">YouTube link</label>
             <input id="video-url" name="video_url" type="url" placeholder="https://www.youtube.com/watch?v=…" aria-describedby="audio-description">
             <label class="upload-field">
-                <span>Or upload an audio file</span>
+                <span>Upload your own audio <small>Up to 15 MB</small></span>
                 <input id="audio" name="audio" type="file" accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/ogg,audio/webm" aria-describedby="audio-description">
             </label>
-            <section class="presets" id="audio-presets" aria-label="Audio examples" hidden></section>
+            <section class="presets" id="audio-presets" aria-labelledby="audio-presets-title" hidden>
+                <h2 id="audio-presets-title">Quickstart voices</h2>
+                <div class="preset-list voice-library"></div>
+            </section>
             <div class="audio-selection" id="audio-selection" hidden>
-                <audio id="audio-preview" controls preload="metadata" hidden></audio>
+                <span id="audio-name"></span>
+                <audio id="audio-preview" aria-label="Preview the selected voice" controls preload="metadata" hidden></audio>
                 <button id="clear-audio" type="button" class="quiet-button">Remove audio file</button>
             </div>
             <p id="audio-description" class="hint">The first 20 seconds drive the animation.</p>
         </fieldset>
         <fieldset data-step="2" hidden>
-            <legend>Choose a portrait option</legend>
+            <legend>Ready for the reveal?</legend>
+            <p class="hint">Choose a portrait option before generating your fictional character.</p>
             <div class="options">
                 <label><input type="radio" name="variant" value="female" checked><span>Female</span></label>
                 <label><input type="radio" name="variant" value="male"><span>Male</span></label>
@@ -67,9 +104,12 @@
             <button id="next" type="button">Next step →</button>
             <button id="submit" type="submit" hidden>Generate →</button>
         </div>
+        </div>
+      </div>
     </form>
 
     <p id="notice" class="notice" role="alert" hidden></p>
+    <p id="preset-status" class="visually-hidden" role="status"></p>
     <section class="result-notification" aria-label="Generation progress">
         <p id="job-status" role="status" aria-live="polite" hidden></p>
     </section>
@@ -80,11 +120,11 @@
         </article>
         <article id="still-result" hidden>
             <h2 id="still-label">Portrait</h2>
-            <img id="still" class="portrait" alt="Generated portrait">
+            <div class="portrait-reveal"><img id="still" class="portrait" alt="Generated portrait"></div>
             <a id="download-still" class="download">Download portrait</a>
         </article>
         <article id="clip-result" hidden>
-            <h2>Animated</h2>
+            <h2>Animated clip</h2>
             <video id="clip" controls playsinline preload="metadata"></video>
             <div class="result-actions">
                 <a id="download-clip" class="download">Download clip</a>
