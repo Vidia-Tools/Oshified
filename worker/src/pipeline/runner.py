@@ -118,6 +118,8 @@ def active_stages(manifest, params):
             "final": stage.get("final", False),
             "output_slot": stage.get("output_slot"),
             "artifact": stage.get("artifact"),
+            "artifact_nodes": stage.get("artifact_nodes", {}),
+            "preserve_workflow_seeds": stage.get("preserve_workflow_seeds", False),
         })
     return stages
 
@@ -240,11 +242,12 @@ def _apply_runtime_defaults(params):
         params.setdefault("quality", params["forge_quality"])
 
 
-def _output_file_from_history(history, prompt_id, output_node):
+def _output_file_from_history(history, prompt_id, output_node, *, exact=False):
     """Resolve the saved file path from a completed prompt's history outputs."""
     outputs = history.get(prompt_id, {}).get("outputs", {})
-    node_out = outputs.get(output_node) or (
-        outputs[sorted(outputs.keys())[-1]] if outputs else {})
+    node_out = outputs.get(output_node) or {}
+    if not node_out and not exact and outputs:
+        node_out = outputs[sorted(outputs)[-1]]
     for key in ("gifs", "images", "video", "files"):
         entries = node_out.get(key)
         if entries:
@@ -376,7 +379,7 @@ def _neutralize_cloud_branch(graph):
     return graph
 
 
-def _run_stage(graph, info, progress, stage_relay, log_state):
+def _run_stage(graph, info, progress, stage_relay, log_state, on_outputs=None):
     """Queue one stage graph and wait for completion. Returns prompt_id history.
 
     Stage-aware completion:
@@ -406,6 +409,7 @@ def _run_stage(graph, info, progress, stage_relay, log_state):
     logger.info(f"Queued stage workflow with ID {prompt_id}")
     if progress:
         progress.reset_for_stage(stage_relay)
+        progress.output_prompt = prompt_id if on_outputs else None
 
     retries = 0
     start_time = time.time()
@@ -414,6 +418,9 @@ def _run_stage(graph, info, progress, stage_relay, log_state):
     while retries < COMFY_POLLING_MAX_RETRIES:
         if progress:
             progress.process_all_messages()
+            if on_outputs:
+                outputs = progress.prompt_outputs.pop(prompt_id, {})
+                on_outputs({prompt_id: {"outputs": outputs}}, prompt_id)
 
         # Forward ComfyUI terminal logs every 5 seconds
         now = time.time()
@@ -564,7 +571,7 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
     if is_oshified:
         retry_clip = params.get("retry_clip", False)
         try:
-            portrait_model = "kontext" if retry_clip else oshified.configured_portrait_model()
+            portrait_model = oshified.configured_portrait_model()
         except ValueError as exc:
             raise PipelineError(str(exc), "portrait") from exc
         oshified.apply_recipe(params, portrait_model)
@@ -580,14 +587,15 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
     os.makedirs(text_dir, exist_ok=True)
 
     # Resolve the seed ONCE per run; every stage's {seed} tag gets the same value.
-    seed = params.get("seed")
-    if seed is None or seed == -1:
+    preserve_seeds = any(stage["preserve_workflow_seeds"] for stage in stages)
+    seed = None if preserve_seeds else params.get("seed")
+    if not preserve_seeds and (seed is None or seed == -1):
         seed = random.randint(0, 2**63 - 1)
         logger.info(f"[SEED] resolved random seed {seed} for generation_id={generation_id}")
     params["seed"] = seed
 
     file_paths = download_files(params.get("files"), os.path.join(gen_dir, "inputs"))
-    if is_oshified and not params.get("retry_clip", False):
+    if is_oshified and not retry_clip and portrait_model == "qwen":
         try:
             oshified.orient_staged_images(file_paths)
         except (OSError, ValueError) as exc:
@@ -619,13 +627,20 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
         for index, stage in enumerate(stages):
             name = stage["name"]
             done = state["completed"].get(name)
-            if is_oshified and done is not None and not os.path.isfile(done.get("output") or ""):
+            if is_oshified and done is not None and (
+                not os.path.isfile(done.get("output") or "") or any(
+                    not os.path.isfile(done.get("extra_outputs", {}).get(kind) or "")
+                    for kind in stage["artifact_nodes"]
+                )
+            ):
                 # If a local file was evicted, re-run this stage and its dependents.
                 for remaining in stages[index:]:
                     state["completed"].pop(remaining["name"], None)
                 done = None
             if done is not None:
                 if on_artifact and stage["artifact"]:
+                    for kind, path in done.get("extra_outputs", {}).items():
+                        on_artifact(kind, path)
                     on_artifact(stage["artifact"], done["output"])
                 logger.info(f"[STAGE {index + 1}/{total}] {name} already complete, resuming past it")
                 if stage.get("output_slot"):
@@ -642,11 +657,15 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
             # pending previous output is still the original uploaded source.
             stage_frame_cap = (frame_cap if frame_cap and prev_output == file_paths.get("in_video")
                                else None)
+            stage_params = params
+            if stage["preserve_workflow_seeds"]:
+                stage_params = {**params, "seed": None}
             graph, info = loader.load_stage(
-                stage["path"], name, generation_id, params, file_paths,
+                stage["path"], name, generation_id, stage_params, file_paths,
                 prev_output=prev_output, text_output_dir=text_dir,
                 final=stage["final"], frame_cap=stage_frame_cap)
-            _neutralize_cloud_branch(graph)
+            if not stage["preserve_workflow_seeds"]:
+                _neutralize_cloud_branch(graph)
 
             stage_relay = StageRelay(relay, name, index + 1, total)
             stage_relay.send_progress("stage_start", {"status": "started"})
@@ -654,7 +673,23 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
                 prepare_models(graph, stage_relay, COMFY_HOST)
             except ModelPreparationError as exc:
                 raise PipelineError(str(exc), name) from exc
-            prompt_id, history = _run_stage(graph, info, progress, stage_relay, log_state)
+            early_artifacts = set()
+
+            def deliver_available(history, prompt_id):
+                for kind, node in stage["artifact_nodes"].items():
+                    if kind in early_artifacts:
+                        continue
+                    path = _output_file_from_history(history, prompt_id, node, exact=True)
+                    if path is not None:
+                        on_artifact(kind, path)
+                        early_artifacts.add(kind)
+
+            if stage["artifact_nodes"] and on_artifact:
+                prompt_id, history = _run_stage(
+                    graph, info, progress, stage_relay, log_state, deliver_available,
+                )
+            else:
+                prompt_id, history = _run_stage(graph, info, progress, stage_relay, log_state)
 
             stage_record = {"prompt_id": prompt_id, "params": {}}
 
@@ -678,7 +713,17 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
                     logger.info(f"  [vfx_trigger] prepended -> {vfx_trigger!r}")
                 stage_record["output"] = None
             else:
-                output_file = _output_file_from_history(history, prompt_id, info["output_node"])
+                output_file = _output_file_from_history(
+                    history, prompt_id, info["output_node"], exact=bool(stage["artifact_nodes"]),
+                )
+                if stage["artifact_nodes"]:
+                    outputs = {
+                        kind: _output_file_from_history(history, prompt_id, node, exact=True)
+                        for kind, node in stage["artifact_nodes"].items()
+                    }
+                    if not all(outputs.values()):
+                        raise PipelineError(f"Stage {name}: missing named Oshified artifacts")
+                    stage_record["extra_outputs"] = outputs
                 if output_file is None and (stage["artifact"] or not stage["final"]):
                     raise PipelineError(f"Stage {name}: no output file found in history")
                 stage_record["output"] = output_file
@@ -694,9 +739,12 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
             state["completed"][name] = stage_record
             _save_state(state_path, state)
             if on_artifact and stage["artifact"]:
+                for kind, path in stage_record.get("extra_outputs", {}).items():
+                    if kind not in early_artifacts:
+                        on_artifact(kind, path)
                 on_artifact(stage["artifact"], stage_record["output"])
             complete_data = {"status": "completed"}
-            if index == total - 1:
+            if index == total - 1 and seed is not None:
                 complete_data["resolved_seed"] = seed
             stage_relay.send_progress("stage_complete", complete_data)
     except PipelineError as e:
@@ -710,5 +758,9 @@ def run_pipeline(generation_id, user_id, params, relay, progress, run_type="full
         stage["artifact"]: state["completed"][stage["name"]]["output"]
         for stage in stages if stage["artifact"] in {"still", "clip"}
     }
+    for stage in stages:
+        outputs = state["completed"][stage["name"]].get("extra_outputs", {})
+        if "still" in outputs:
+            artifacts["still"] = outputs["still"]
     return {"status": "success", "stages": total, "final_output": prev_output,
             "resolved_seed": seed, "state": state["completed"], "artifacts": artifacts}

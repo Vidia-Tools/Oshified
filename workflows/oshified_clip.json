@@ -270,11 +270,12 @@
   "345": {
     "inputs": {
       "video_url": "",
-      "max_duration": 20
+      "max_duration": 20,
+      "legacy_pcm": false
     },
     "class_type": "OshifiedAudioImporter",
     "_meta": {
-      "title": "Oshified Audio Importer 🌸 [in_audio?] {video_url}"
+      "title": "Oshified Audio Importer 🌸 [in_audio?] {video_url} {max_duration} {legacy_pcm}"
     }
   },
   "352": {

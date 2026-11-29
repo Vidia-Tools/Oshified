@@ -56,6 +56,8 @@ def apply_recipe(params, portrait_model="kontext"):
         params["prompt"] = recipe["prompts"][variant]
         params["style_lora"] = recipe["lora"]
     params["video_url"] = "" if params["files"].get("in_audio") else params["video_url"]
+    params["legacy_pcm"] = portrait_model == "kontext"
+    params["max_duration"] = 24 if params["legacy_pcm"] else 20
 
 
 
@@ -81,7 +83,18 @@ def load_manifest(retry_clip=False, portrait_model="kontext"):
     with (_RECIPE_DIR / "oshified-manifest.json").open() as source:
         manifest = json.load(source)
     if retry_clip:
-        manifest["stages"] = [stage for stage in manifest["stages"] if stage["name"] == "clip"]
+        clip = next(stage for stage in manifest["stages"] if stage["name"] == "clip")
+        clip["preserve_workflow_seeds"] = portrait_model == "kontext"
+        manifest["stages"] = [clip]
+    elif portrait_model == "kontext":
+        manifest["stages"] = [{
+            "name": "oshified",
+            "file": "workflows/oshified_legacy.json",
+            "final": True,
+            "artifact": "clip",
+            "artifact_nodes": {"portrait": "359", "still": "358"},
+            "preserve_workflow_seeds": True,
+        }]
     elif portrait_model == "qwen":
         portrait = next(stage for stage in manifest["stages"] if stage["name"] == "portrait")
         portrait["file"] = "workflows/oshified_portrait_qwen.json"

@@ -159,19 +159,34 @@ its private R2 buckets, the RunPod endpoint, and the Backblaze B2 model bucket.
   `S3_SECRET_ACCESS_KEY`. Set `S3_REGION_NAME` when required by the
   provider. Point this configuration to the same private exports bucket as
   the backend. The frontend accesses private outputs through the API.
-  For the Qwen portrait workflow, use an image built with
-  `workflows/oshified_portrait_qwen.json`. Set `OSHIFIED_PORTRAIT_MODEL=qwen`
-  in the RunPod worker environment. The worker launcher defaults Qwen to
-  split attention. On older images, including `preview-qwen-23edb853`, also
-  set `COMFY_ATTENTION_ARGS=--use-split-cross-attention`. This replaces the inherited
-  `--force-fp16` default, which produced entirely black Qwen portraits in
-  both modes. On a fresh worker, check visible detail in the portrait and
-  verify that the clip plays with audio. Repeat in the other mode.
+  To restore the production Oshified graph, set `OSHIFIED_PORTRAIT_MODEL=kontext`.
+  This selects `workflows/oshified_legacy.json`, which keeps both the Qwen
+  preparation pass and the original FLUX Kontext pass in the same ComfyUI
+  prompt. Its deployed image must provide the original
+  `LoadImageFromUrlOrPath` dependency and both private LoRA entries. The
+  Oshified worker verifies the original image loader at startup. If it is
+  absent, the worker retrieves its two pinned, checksum-verified source files
+  directly from upstream before starting ComfyUI. The
+  exact archived graph used as the reference has SHA-256
+  `b83b40c372dad923362e85aa3776e31ecda35dbfd1dd2c3e64a94c56137bca3c`.
+  Bind the production pose, end card, and watermark assets through the
+  existing Open Studio input slots. Use split cross attention with automatic
+  precision for the Qwen preparation pass. The older Qwen-only image remains
+  an operator rollback option.
 - **Backblaze B2 model store** uses `MODEL_STORE_ENDPOINT`,
   `MODEL_STORE_REGION`, `MODEL_STORE_BUCKET`, `MODEL_STORE_KEY_ID`, and
   `MODEL_STORE_APP_KEY` on RunPod. Use a read-only application key scoped
   to the model bucket/prefix. Configure model-store credentials separately
   from private output-upload credentials.
+
+The original trained weights must be supplied privately under these exact
+model paths. The published source and worker image do not include the weights.
+Use the model-store manifest to verify the private bytes before use.
+
+| Path | SHA-256 |
+| --- | --- |
+| `loras/realToVtuber V1.safetensors` | `70f481115e31088f1eb8125cf344af4e28d0867d9b17eda55ebb14702c16c1af` |
+| `loras/vtuberToReal V1.safetensors` | `da79a12f01056f7d5bf377cdd02664139c58d91af23e1bed5220831c09bc624c` |
 
 Keep tokens, credentials, reference media, and model weights outside the
 public application checkout. For source publication, review the complete

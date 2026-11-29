@@ -191,6 +191,11 @@ else
     log "  WARNING: vidia-open-studio-node not present; output stage may be unavailable"
 fi
 
+# The restored Oshified graph needs the exact upstream image loader.
+if [ "${OSHIFIED_PORTRAIT_MODEL:-}" = "kontext" ]; then
+    /usr/bin/python3 /src/install_oshified_image_loader.py "$BASE_PATH/nodes" || exit 1
+fi
+
 # Setup symlinks
 log "Setting up symlinks for models and custom nodes..."
 rm -rf $COMFY_PATH/models $COMFY_PATH/custom_nodes
@@ -228,10 +233,9 @@ else
     log "  [SKIP] VideoHelperSuite not installed."
 fi
 
-# Qwen ran correctly with split attention and automatic precision.
-# Keep the inherited default for Kontext and respect explicit worker arguments.
+# Both Oshified profiles use Qwen and need split attention with automatic precision.
 COMFY_DEFAULT_ATTENTION_ARGS=--force-fp16
-if [ "${OSHIFIED_PORTRAIT_MODEL:-kontext}" = "qwen" ]; then
+if [[ "${OSHIFIED_PORTRAIT_MODEL:-}" = "qwen" || "${OSHIFIED_PORTRAIT_MODEL:-}" = "kontext" ]]; then
     COMFY_DEFAULT_ATTENTION_ARGS=--use-split-cross-attention
 fi
 COMFY_ATTENTION_ARGS="${COMFY_ATTENTION_ARGS:-$COMFY_DEFAULT_ATTENTION_ARGS}"

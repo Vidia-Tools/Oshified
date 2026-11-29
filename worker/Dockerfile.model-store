@@ -23,6 +23,7 @@ CMD ["/bin/bash", "/src/start.sh"]
 FROM --platform=$WORKER_PLATFORM denoland/deno@sha256:456e1a0fada18d727c3f38eb4937218c1b46924c832b713dcf9358eb32ff15a6 AS deno
 
 FROM model-store AS oshified
+ENV OSHIFIED_PORTRAIT_MODEL=kontext
 COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=model_release release-receipt.json /opt/model-release/release-receipt.json
 RUN /usr/bin/python3 -m pip install --no-cache-dir \

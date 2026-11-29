@@ -218,6 +218,8 @@ class ProgressTracker:
         self.progress_log = []
         self.ws = None
         self.completed_prompts = set()
+        self.prompt_outputs = {}
+        self.output_prompt = None
         self.prompt_errors = {}
         self.queue_empty_time = None
         self.last_activity_time = time.time()
@@ -363,6 +365,10 @@ class ProgressTracker:
                 elif event_type == "executed":
                     if "data" in data and "prompt_id" in data["data"]:
                         prompt_id = data["data"]["prompt_id"]
+                        node = data["data"].get("node")
+                        output = data["data"].get("output")
+                        if prompt_id == self.output_prompt and node is not None and isinstance(output, dict):
+                            self.prompt_outputs.setdefault(prompt_id, {})[node] = output
                         self.log_progress(f"Execution completed for prompt: {prompt_id}")
                         self.completed_prompts.add(prompt_id)
                         if self.relay:

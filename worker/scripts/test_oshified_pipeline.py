@@ -14,7 +14,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from comfy_support import validate_input
-from pipeline import oshified, runner
+from pipeline import loader, oshified, runner
 with patch.dict(sys.modules, {"runpod": ModuleType("runpod")}):
     import rp_handler
 
@@ -59,11 +59,15 @@ class OshifiedPipelineTests(unittest.TestCase):
                     index = len(observed)
                     observed.append(graph)
                     self.assertFalse(info["params_unresolved"])
-                    name = outputs[index]
-                    (root / name).touch()
+                    names = (
+                        {"359": "portrait.png", "358": "still.jpg", "352": "clip.mp4"}
+                        if model == "kontext" else {info["output_node"]: outputs[index]}
+                    )
+                    for name in names.values():
+                        (root / name).touch()
                     prompt_id = str(index)
                     return prompt_id, {prompt_id: {
-                        "outputs": {info["output_node"]: {"files": [{"filename": name}]}}
+                        "outputs": {node: {"files": [{"filename": name}]} for node, name in names.items()}
                     }}
 
                 relay = Relay()
@@ -106,12 +110,23 @@ class OshifiedPipelineTests(unittest.TestCase):
                 else:
                     self.assertEqual(portrait["193"]["inputs"]["text"], recipe["prompts"][variant])
                     self.assertEqual(portrait["197"]["inputs"]["lora_name"], recipe["lora"])
-                for node, slot in (("322", "in_pose"), ("342", "in_image")):
-                    self.assertEqual(observed[0][node]["class_type"], "LoadImage")
-                    self.assertEqual(observed[0][node]["inputs"]["image"], files[slot])
-                self.assertEqual(observed[1]["1"]["inputs"]["image"], str(root / "portrait.png"))
-                self.assertEqual(observed[2]["187"]["inputs"]["image"], str(root / "portrait.png"))
-                self.assertEqual(observed[2]["345"]["inputs"]["audio_file"], files["in_audio"])
+                if model == "qwen":
+                    for node, slot in (("322", "in_pose"), ("342", "in_image")):
+                        self.assertEqual(portrait[node]["class_type"], "LoadImage")
+                        self.assertEqual(portrait[node]["inputs"]["image"], files[slot])
+                    self.assertEqual(observed[1]["1"]["inputs"]["image"], str(root / "portrait.png"))
+                    self.assertEqual(observed[2]["187"]["inputs"]["image"], str(root / "portrait.png"))
+                else:
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual(portrait["322"]["inputs"]["url_or_path"], files["in_pose"])
+                    self.assertEqual(portrait["342"]["inputs"]["url_or_path"], files["in_image"])
+                    self.assertEqual(portrait["345"]["inputs"]["max_duration"], 24)
+                    self.assertTrue(portrait["345"]["inputs"]["legacy_pcm"])
+                    self.assertEqual(portrait["358"]["inputs"]["images"], ["187", 0])
+                    self.assertEqual(portrait["359"]["inputs"]["images"], ["187", 0])
+                    self.assertNotEqual(portrait["192"]["inputs"]["seed"], portrait["332"]["inputs"]["seed"])
+                    self.assertEqual(portrait["192"]["inputs"]["seed"], 877350398044587)
+                self.assertEqual(observed[-1]["345"]["inputs"]["audio_file"], files["in_audio"])
                 self.assertEqual(delivered, [("portrait", str(root / "portrait.png")), *expected.items()])
 
     def test_staged_image_preserves_orientation_before_core_load(self):
@@ -141,6 +156,17 @@ class OshifiedPipelineTests(unittest.TestCase):
             manifest = oshified.load_manifest(job["params"]["retry_clip"], model)
             self.assertEqual([stage["name"] for stage in manifest["stages"]], ["clip"])
             self.assertEqual(manifest["stages"][0]["artifact"], "clip")
+            stage = runner.active_stages(manifest, job["params"])[0]
+            expected = model == "kontext"
+            self.assertEqual(stage["preserve_workflow_seeds"], expected)
+            params = {**job["params"], "seed": None if expected else 42}
+            oshified.apply_recipe(params, model)
+            graph, info = loader.load_stage(stage["path"], "clip", job["generation_id"],
+                                            params, files, final=True)
+            self.assertFalse(info["params_unresolved"])
+            self.assertEqual(graph["345"]["inputs"]["max_duration"], 24 if expected else 20)
+            self.assertEqual(graph["345"]["inputs"]["legacy_pcm"], expected)
+            self.assertEqual(graph["3"]["inputs"]["seed"], 457607521307442 if expected else 42)
 
     def test_portrait_model_is_an_operator_setting(self):
         with patch.dict(os.environ):
