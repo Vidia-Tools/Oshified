@@ -472,7 +472,10 @@ input::file-selector-button {
 @media (max-width: 36rem) {
     .oshified-shell { width: min(100% - 1.25rem, 63rem); }
     .app-heading { margin-bottom: .9rem; }
-    .mode-picker { flex-direction: column; }
+    .mode-picker {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
     .mode-image { aspect-ratio: 1.8; }
     .mode-card, .mode-card + .mode-card { padding: 0; }
     .wizard-controls { z-index: 1; }
