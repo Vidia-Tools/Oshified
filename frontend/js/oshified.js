@@ -1,5 +1,8 @@
+import { initAnalytics } from './analytics.js';
 import { hideModelPreparation, showModelPreparation } from './ui/progress.js';
 import { VTUBER_PRESETS } from './oshified-presets.js';
+
+initAnalytics();
 
 const api = (import.meta.env.VITE_OSHIFIED_API_ORIGIN || '').replace(/\/$/, '');
 const isLoopback = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(api);
